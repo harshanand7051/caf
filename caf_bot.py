@@ -69,16 +69,19 @@ def dismiss_cookies(driver):
 
 
 def click_avanti(driver, wait):
-    """Clicks the 'Avanti' or #form-submit button and waits for navigation."""
+    """Clicks 'Avanti', #form-submit, or any submit button and waits for navigation."""
     old_url = driver.current_url
+    xpath = (
+        "//*[@id='form-submit' "
+        "or @type='submit' "
+        "or self::button[contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'avanti')] "
+        "or self::a[contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'avanti')]]"
+    )
     try:
-        btn = wait.until(
-            EC.presence_of_element_located(
-                (By.XPATH, "//*[@id='form-submit' or self::button[normalize-space()='Avanti'] or self::a[normalize-space()='Avanti'] or self::input[@value='Avanti']]")
-            )
-        )
+        btns = wait.until(EC.presence_of_all_elements_located((By.XPATH, xpath)))
+        btn = btns[-1]
     except TimeoutException:
-        raise TimeoutException(f"Could not find 'Avanti' button on {old_url}")
+        raise TimeoutException(f"Could not find 'Avanti'/submit button on {old_url}")
 
     driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn)
     driver.execute_script("arguments[0].click();", btn)
@@ -114,24 +117,49 @@ def login(driver, wait):
 
 
 def select_lazio_region(driver, wait):
-    selects = driver.find_elements(By.TAG_NAME, "select")
-    for sel in selects:
+    old_url = driver.current_url
+
+    # 1. Try <select> dropdown first
+    for sel in driver.find_elements(By.TAG_NAME, "select"):
         select_obj = Select(sel)
         for opt in select_obj.options:
             if "lazio" in opt.text.lower():
                 select_obj.select_by_visible_text(opt.text)
-                click_avanti(driver, wait)
+                time.sleep(0.5)
+                if driver.current_url == old_url:
+                    try:
+                        click_avanti(driver, wait)
+                    except TimeoutException:
+                        sel.submit()
+                        time.sleep(2)
                 return
 
-    lazio_el = driver.find_element(
-        By.XPATH,
-        "//*[self::a or self::button or self::li or self::div or self::span]"
-        "[contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'lazio')]"
-    )
-    driver.execute_script("arguments[0].click();", lazio_el)
-    time.sleep(1)
-    if "/regione" in driver.current_url:
-        click_avanti(driver, wait)
+    # 2. Try exact-text clickable element for Lazio (button, a, li, option, span, div)
+    exact_xpaths = [
+        "//a[translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')='lazio']",
+        "//button[translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')='lazio']",
+        "//*[translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')='lazio']",
+        "//*[@title='Lazio' or @data-regione='Lazio' or @data-name='Lazio']",
+    ]
+    for xp in exact_xpaths:
+        matches = driver.find_elements(By.XPATH, xp)
+        if matches:
+            el = matches[-1]
+            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", el)
+            driver.execute_script("arguments[0].click();", el)
+            time.sleep(2)
+            if driver.current_url == old_url:
+                try:
+                    click_avanti(driver, wait)
+                except TimeoutException:
+                    pass
+            return
+
+    # 3. Debug dump if Lazio wasn't found
+    buttons = [b.text.strip() for b in driver.find_elements(By.TAG_NAME, "button") if b.text.strip()]
+    links = [a.text.strip() for a in driver.find_elements(By.TAG_NAME, "a") if a.text.strip()]
+    selects = [s.get_attribute("id") or s.get_attribute("name") for s in driver.find_elements(By.TAG_NAME, "select")]
+    raise RuntimeError(f"Could not select Lazio on {old_url}. Selects={selects}, Buttons={buttons[:10]}, Links={links[:15]}")
 
 
 def select_service_checkbox(driver, wait):
@@ -165,7 +193,6 @@ def select_service_checkbox(driver, wait):
 
 
 def parse_italian_dates(page_text):
-    """Parses cards like '14 DICEMBRE 2026 ... 08:30' from the appuntamenti page."""
     month_pattern = "|".join(ITALIAN_MONTHS.keys())
     pattern = re.compile(
         rf"\b(\d{{1,2}})\s+({month_pattern})\s+(\d{{4}})\b",
