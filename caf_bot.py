@@ -12,6 +12,7 @@ from selenium.common.exceptions import TimeoutException, NoSuchElementException
 
 # --- CONFIGURATION FROM GITHUB SECRETS ---
 BASE_URL = "https://prenotazioni.cafcisl.it/prenotazione/regione"
+SEDI_URL = "https://prenotazioni.cafcisl.it/prenotazione/sedi"
 LOGIN_URL = "https://prenotazioni.cafcisl.it/login"
 EMAIL = os.environ["CAF_EMAIL"]
 PASSWORD = os.environ["CAF_PASSWORD"]
@@ -119,7 +120,6 @@ def login(driver, wait):
 def select_lazio_region(driver, wait):
     old_url = driver.current_url
 
-    # 1. Try <select> dropdown first
     for sel in driver.find_elements(By.TAG_NAME, "select"):
         select_obj = Select(sel)
         for opt in select_obj.options:
@@ -134,7 +134,6 @@ def select_lazio_region(driver, wait):
                         time.sleep(2)
                 return
 
-    # 2. Try exact-text clickable element for Lazio (button, a, li, option, span, div)
     exact_xpaths = [
         "//a[translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')='lazio']",
         "//button[translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')='lazio']",
@@ -155,7 +154,6 @@ def select_lazio_region(driver, wait):
                     pass
             return
 
-    # 3. Debug dump if Lazio wasn't found
     buttons = [b.text.strip() for b in driver.find_elements(By.TAG_NAME, "button") if b.text.strip()]
     links = [a.text.strip() for a in driver.find_elements(By.TAG_NAME, "a") if a.text.strip()]
     selects = [s.get_attribute("id") or s.get_attribute("name") for s in driver.find_elements(By.TAG_NAME, "select")]
@@ -247,28 +245,42 @@ def check_province(driver, wait, code, name):
         return []
     click_avanti(driver, wait)
 
-    # Step 5: Sedi -> use default/first office and click Avanti
-    if "/sedi" in driver.current_url:
-        try:
-            sede_select = Select(wait.until(EC.presence_of_element_located((By.TAG_NAME, "select"))))
-            selected_office = sede_select.first_selected_option.text.strip()
-            print(f"    [*] Office: {selected_office}")
-        except TimeoutException:
-            pass
+    # Step 5: Sedi -> collect ALL offices in this province
+    wait.until(lambda d: "/sedi" in d.current_url)
+    sede_el = wait.until(EC.presence_of_element_located((By.TAG_NAME, "select")))
+    sede_select = Select(sede_el)
+    offices = [
+        (opt.get_attribute("value"), opt.text.strip())
+        for opt in sede_select.options
+        if opt.get_attribute("value") and opt.text.strip()
+    ]
+    print(f"    [*] Found {len(offices)} office(s) in {name}.")
+
+    province_slots = []
+
+    # Step 6: Loop through every office and check appointments
+    for idx, (office_val, office_name) in enumerate(offices):
+        if idx > 0:
+            driver.get(SEDI_URL)
+            wait.until(lambda d: "/sedi" in d.current_url)
+
+        sede_el = wait.until(EC.presence_of_element_located((By.TAG_NAME, "select")))
+        Select(sede_el).select_by_value(office_val)
         click_avanti(driver, wait)
 
-    # Step 6: Appuntamenti -> parse Italian date cards
-    time.sleep(2)
-    page_text = driver.find_element(By.TAG_NAME, "body").text
-    parsed_dates = parse_italian_dates(page_text)
+        time.sleep(1.5)
+        page_text = driver.find_element(By.TAG_NAME, "body").text
+        parsed_dates = parse_italian_dates(page_text)
 
-    if parsed_dates:
-        formatted = [d.strftime("%d/%m/%Y") for d in parsed_dates]
-        print(f"    [!] Dates in {name}: {', '.join(formatted)}")
-        return [(name, d) for d in parsed_dates]
-    else:
-        print(f"    [-] No dates found in {name} (URL: {driver.current_url}).")
-        return []
+        if parsed_dates:
+            formatted = [d.strftime("%d/%m/%Y") for d in parsed_dates]
+            print(f"    [!] {office_name}: {', '.join(formatted)}")
+            for d in parsed_dates:
+                province_slots.append((f"{name} - {office_name}", d))
+        else:
+            print(f"    [-] {office_name}: No dates.")
+
+    return province_slots
 
 
 def run_check():
@@ -288,7 +300,7 @@ def run_check():
         if all_slots:
             all_slots.sort(key=lambda x: x[1])
             summary = "\n".join(
-                f"• {prov}: {dt.strftime('%d/%m/%Y')}" for prov, dt in all_slots[:5]
+                f"• {loc}: {dt.strftime('%d/%m/%Y')}" for loc, dt in all_slots[:10]
             )
             msg = f"CAF CISL Appointment Found!\n\nEarliest slots:\n{summary}\n\n{BASE_URL}"
             print("\n" + msg)
