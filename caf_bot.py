@@ -27,6 +27,12 @@ PROVINCES = {
 }
 TARGET_SERVICE = "iseeup laziodisco"
 
+ITALIAN_MONTHS = {
+    "gennaio": 1, "febbraio": 2, "marzo": 3, "aprile": 4,
+    "maggio": 5, "giugno": 6, "luglio": 7, "agosto": 8,
+    "settembre": 9, "ottobre": 10, "novembre": 11, "dicembre": 12,
+}
+
 
 def send_telegram(message):
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
@@ -49,36 +55,41 @@ def create_driver():
 
 
 def dismiss_cookies(driver):
-    """Clicks any cookie consent button if present."""
-    cookie_xpaths = [
-        "//button[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'accetta')]",
-        "//button[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'rifiuta')]",
-        "//button[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'continua')]",
-        "//a[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'accetta')]",
-    ]
-    for xpath in cookie_xpaths:
+    for word in ["accetta", "rifiuta", "continua"]:
         try:
-            btn = driver.find_element(By.XPATH, xpath)
+            btn = driver.find_element(
+                By.XPATH,
+                f"//button[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), '{word}')]"
+            )
             driver.execute_script("arguments[0].click();", btn)
-            time.sleep(1)
-            print("[+] Dismissed cookie banner.")
+            time.sleep(0.5)
             return
         except NoSuchElementException:
             continue
 
 
-def wait_and_click_submit(driver, wait):
-    submit_btn = wait.until(EC.presence_of_element_located((By.ID, "form-submit")))
-    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", submit_btn)
-    driver.execute_script("arguments[0].click();", submit_btn)
+def click_avanti(driver, wait):
+    """Clicks the 'Avanti' or #form-submit button and waits for navigation."""
+    old_url = driver.current_url
     try:
-        wait.until(EC.staleness_of(submit_btn))
+        btn = wait.until(
+            EC.presence_of_element_located(
+                (By.XPATH, "//*[@id='form-submit' or self::button[normalize-space()='Avanti'] or self::a[normalize-space()='Avanti'] or self::input[@value='Avanti']]")
+            )
+        )
+    except TimeoutException:
+        raise TimeoutException(f"Could not find 'Avanti' button on {old_url}")
+
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn)
+    driver.execute_script("arguments[0].click();", btn)
+    try:
+        wait.until(lambda d: d.current_url != old_url)
     except TimeoutException:
         time.sleep(2)
 
 
 def login(driver, wait):
-    print(f"[*] Navigating directly to {LOGIN_URL}...")
+    print(f"[*] Navigating to {LOGIN_URL}...")
     driver.get(LOGIN_URL)
     time.sleep(1)
     dismiss_cookies(driver)
@@ -103,34 +114,24 @@ def login(driver, wait):
 
 
 def select_lazio_region(driver, wait):
-    """Selects Lazio on the /prenotazione/regione page."""
-    # 1. Try selecting Lazio from any <select> dropdown
     selects = driver.find_elements(By.TAG_NAME, "select")
     for sel in selects:
         select_obj = Select(sel)
         for opt in select_obj.options:
             if "lazio" in opt.text.lower():
                 select_obj.select_by_visible_text(opt.text)
-                print(f"    [+] Selected region '{opt.text}' from dropdown #{sel.get_attribute('id')}")
-                try:
-                    wait_and_click_submit(driver, wait)
-                except TimeoutException:
-                    pass
-                return True
+                click_avanti(driver, wait)
+                return
 
-    # 2. Otherwise try clicking a link/button/element labeled Lazio
-    try:
-        lazio_el = driver.find_element(
-            By.XPATH,
-            "//*[self::a or self::button or self::li or self::div or self::span]"
-            "[contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'lazio')]"
-        )
-        driver.execute_script("arguments[0].click();", lazio_el)
-        time.sleep(2)
-        print("    [+] Clicked Lazio region element.")
-        return True
-    except NoSuchElementException:
-        return False
+    lazio_el = driver.find_element(
+        By.XPATH,
+        "//*[self::a or self::button or self::li or self::div or self::span]"
+        "[contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'lazio')]"
+    )
+    driver.execute_script("arguments[0].click();", lazio_el)
+    time.sleep(1)
+    if "/regione" in driver.current_url:
+        click_avanti(driver, wait)
 
 
 def select_service_checkbox(driver, wait):
@@ -163,57 +164,83 @@ def select_service_checkbox(driver, wait):
     return True
 
 
+def parse_italian_dates(page_text):
+    """Parses cards like '14 DICEMBRE 2026 ... 08:30' from the appuntamenti page."""
+    month_pattern = "|".join(ITALIAN_MONTHS.keys())
+    pattern = re.compile(
+        rf"\b(\d{{1,2}})\s+({month_pattern})\s+(\d{{4}})\b",
+        re.IGNORECASE,
+    )
+    found = set()
+    for day, month_str, year in pattern.findall(page_text):
+        dt = datetime(int(year), ITALIAN_MONTHS[month_str.lower()], int(day))
+        found.add(dt)
+    return sorted(found)
+
+
 def check_province(driver, wait, code, name):
     print(f"--- Checking {name} ({code}) ---")
     driver.get(BASE_URL)
-    time.sleep(2)
+    time.sleep(1.5)
     dismiss_cookies(driver)
 
-    # If we're on the region selection page, select Lazio first
-    if not driver.find_elements(By.ID, "lista-province"):
+    # Step 1: Regione -> Lazio
+    if "/regione" in driver.current_url:
         select_lazio_region(driver, wait)
-        time.sleep(2)
 
+    # Step 2: Provincia
+    wait.until(lambda d: "/provincia" in d.current_url)
+    prov_select = wait.until(EC.presence_of_element_located((By.TAG_NAME, "select")))
+    sel_obj = Select(prov_select)
     try:
-        dropdown_el = wait.until(EC.presence_of_element_located((By.ID, "lista-province")))
-    except TimeoutException:
-        selects = driver.find_elements(By.TAG_NAME, "select")
-        sel_info = [(s.get_attribute("id"), s.get_attribute("name")) for s in selects]
-        print(f"    [!] Still no #lista-province at {driver.current_url}. Selects found: {sel_info}")
-        return []
+        sel_obj.select_by_value(code)
+    except NoSuchElementException:
+        sel_obj.select_by_visible_text(name)
+    click_avanti(driver, wait)
 
-    Select(dropdown_el).select_by_value(code)
-    print(f"    [DEBUG] Selected {name}, clicking submit...")
-    wait_and_click_submit(driver, wait)
-    print(f"    [DEBUG] After 1st submit URL: {driver.current_url}")
+    # Step 3: Categoria -> CAF CISL
+    if "/categoria" in driver.current_url:
+        try:
+            caf_card = driver.find_element(
+                By.XPATH,
+                "//*[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'assistenza fiscale')]"
+            )
+            driver.execute_script("arguments[0].click();", caf_card)
+            time.sleep(0.5)
+        except NoSuchElementException:
+            pass
+        click_avanti(driver, wait)
 
-    # Only click a second submit if #form-submit is still there before the service list
+    # Step 4: Servizi -> Mod. Iseeup LazioDiSCo
+    wait.until(lambda d: "/servizi" in d.current_url)
     try:
         select_service_checkbox(driver, wait)
     except TimeoutException:
+        print(f"    [-] 'Mod. Iseeup LazioDiSCo' not found in {name}.")
+        return []
+    click_avanti(driver, wait)
+
+    # Step 5: Sedi -> use default/first office and click Avanti
+    if "/sedi" in driver.current_url:
         try:
-            wait_and_click_submit(driver, wait)
-            select_service_checkbox(driver, wait)
+            sede_select = Select(wait.until(EC.presence_of_element_located((By.TAG_NAME, "select"))))
+            selected_office = sede_select.first_selected_option.text.strip()
+            print(f"    [*] Office: {selected_office}")
         except TimeoutException:
-            print(f"    [-] 'Iseeup LazioDiSCo' not found in {name} at {driver.current_url}.")
-            return []
+            pass
+        click_avanti(driver, wait)
 
-    try:
-        wait_and_click_submit(driver, wait)
-    except TimeoutException:
-        pass
-
+    # Step 6: Appuntamenti -> parse Italian date cards
     time.sleep(2)
     page_text = driver.find_element(By.TAG_NAME, "body").text
-    found_dates = re.findall(r"\b\d{2}/\d{2}/\d{4}\b", page_text)
+    parsed_dates = parse_italian_dates(page_text)
 
-    if found_dates:
-        parsed_dates = sorted({datetime.strptime(d, "%d/%m/%Y") for d in found_dates})
+    if parsed_dates:
         formatted = [d.strftime("%d/%m/%Y") for d in parsed_dates]
         print(f"    [!] Dates in {name}: {', '.join(formatted)}")
         return [(name, d) for d in parsed_dates]
     else:
-        print(f"    [-] No dates in {name}.")
+        print(f"    [-] No dates found in {name} (URL: {driver.current_url}).")
         return []
 
 
