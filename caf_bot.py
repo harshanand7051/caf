@@ -78,7 +78,7 @@ def login(driver, wait):
     driver.execute_script("arguments[0].click();", login_btn)
 
     wait.until(lambda d: "/login" not in d.current_url)
-    print("[+] Logged in successfully.")
+    print(f"[+] Logged in successfully. Landed on: {driver.current_url}")
 
 
 def select_service_checkbox(driver, wait):
@@ -114,12 +114,24 @@ def select_service_checkbox(driver, wait):
 def check_province(driver, wait, code, name):
     print(f"--- Checking {name} ({code}) ---")
     driver.get(BASE_URL)
+    time.sleep(2)
+    print(f"    [DEBUG] Current URL: {driver.current_url}")
+    print(f"    [DEBUG] Page Title: {driver.title}")
 
-    dropdown_el = wait.until(EC.presence_of_element_located((By.ID, "lista-province")))
+    try:
+        dropdown_el = wait.until(EC.presence_of_element_located((By.ID, "lista-province")))
+    except TimeoutException:
+        body_preview = driver.find_element(By.TAG_NAME, "body").text[:300].replace("\n", " | ")
+        print(f"    [!] Timeout waiting for #lista-province. Page text: {body_preview}")
+        return []
+
     Select(dropdown_el).select_by_value(code)
+    print(f"    [DEBUG] Selected {name}, clicking first submit...")
+    wait_and_click_submit(driver, wait)
+    print(f"    [DEBUG] After 1st submit URL: {driver.current_url}")
 
     wait_and_click_submit(driver, wait)
-    wait_and_click_submit(driver, wait)
+    print(f"    [DEBUG] After 2nd submit URL: {driver.current_url}")
 
     try:
         select_service_checkbox(driver, wait)
@@ -158,7 +170,7 @@ def run_check():
             try:
                 all_slots.extend(check_province(driver, wait, code, name))
             except Exception as e:
-                print(f"    [!] Error checking {name}: {e}")
+                print(f"    [!] Error checking {name} at {driver.current_url}: {type(e).__name__}: {e}")
 
         if all_slots:
             all_slots.sort(key=lambda x: x[1])
