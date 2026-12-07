@@ -48,6 +48,25 @@ def create_driver():
     return webdriver.Chrome(options=options)
 
 
+def dismiss_cookies(driver):
+    """Clicks any cookie consent button if present."""
+    cookie_xpaths = [
+        "//button[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'accetta')]",
+        "//button[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'rifiuta')]",
+        "//button[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'continua')]",
+        "//a[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'accetta')]",
+    ]
+    for xpath in cookie_xpaths:
+        try:
+            btn = driver.find_element(By.XPATH, xpath)
+            driver.execute_script("arguments[0].click();", btn)
+            time.sleep(1)
+            print("[+] Dismissed cookie banner.")
+            return
+        except NoSuchElementException:
+            continue
+
+
 def wait_and_click_submit(driver, wait):
     submit_btn = wait.until(EC.presence_of_element_located((By.ID, "form-submit")))
     driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", submit_btn)
@@ -61,6 +80,8 @@ def wait_and_click_submit(driver, wait):
 def login(driver, wait):
     print(f"[*] Navigating directly to {LOGIN_URL}...")
     driver.get(LOGIN_URL)
+    time.sleep(1)
+    dismiss_cookies(driver)
 
     email_input = wait.until(
         EC.presence_of_element_located(
@@ -79,6 +100,37 @@ def login(driver, wait):
 
     wait.until(lambda d: "/login" not in d.current_url)
     print(f"[+] Logged in successfully. Landed on: {driver.current_url}")
+
+
+def select_lazio_region(driver, wait):
+    """Selects Lazio on the /prenotazione/regione page."""
+    # 1. Try selecting Lazio from any <select> dropdown
+    selects = driver.find_elements(By.TAG_NAME, "select")
+    for sel in selects:
+        select_obj = Select(sel)
+        for opt in select_obj.options:
+            if "lazio" in opt.text.lower():
+                select_obj.select_by_visible_text(opt.text)
+                print(f"    [+] Selected region '{opt.text}' from dropdown #{sel.get_attribute('id')}")
+                try:
+                    wait_and_click_submit(driver, wait)
+                except TimeoutException:
+                    pass
+                return True
+
+    # 2. Otherwise try clicking a link/button/element labeled Lazio
+    try:
+        lazio_el = driver.find_element(
+            By.XPATH,
+            "//*[self::a or self::button or self::li or self::div or self::span]"
+            "[contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'lazio')]"
+        )
+        driver.execute_script("arguments[0].click();", lazio_el)
+        time.sleep(2)
+        print("    [+] Clicked Lazio region element.")
+        return True
+    except NoSuchElementException:
+        return False
 
 
 def select_service_checkbox(driver, wait):
@@ -115,29 +167,36 @@ def check_province(driver, wait, code, name):
     print(f"--- Checking {name} ({code}) ---")
     driver.get(BASE_URL)
     time.sleep(2)
-    print(f"    [DEBUG] Current URL: {driver.current_url}")
-    print(f"    [DEBUG] Page Title: {driver.title}")
+    dismiss_cookies(driver)
+
+    # If we're on the region selection page, select Lazio first
+    if not driver.find_elements(By.ID, "lista-province"):
+        select_lazio_region(driver, wait)
+        time.sleep(2)
 
     try:
         dropdown_el = wait.until(EC.presence_of_element_located((By.ID, "lista-province")))
     except TimeoutException:
-        body_preview = driver.find_element(By.TAG_NAME, "body").text[:300].replace("\n", " | ")
-        print(f"    [!] Timeout waiting for #lista-province. Page text: {body_preview}")
+        selects = driver.find_elements(By.TAG_NAME, "select")
+        sel_info = [(s.get_attribute("id"), s.get_attribute("name")) for s in selects]
+        print(f"    [!] Still no #lista-province at {driver.current_url}. Selects found: {sel_info}")
         return []
 
     Select(dropdown_el).select_by_value(code)
-    print(f"    [DEBUG] Selected {name}, clicking first submit...")
+    print(f"    [DEBUG] Selected {name}, clicking submit...")
     wait_and_click_submit(driver, wait)
     print(f"    [DEBUG] After 1st submit URL: {driver.current_url}")
 
-    wait_and_click_submit(driver, wait)
-    print(f"    [DEBUG] After 2nd submit URL: {driver.current_url}")
-
+    # Only click a second submit if #form-submit is still there before the service list
     try:
         select_service_checkbox(driver, wait)
     except TimeoutException:
-        print(f"    [-] 'Iseeup LazioDiSCo' not found in {name}.")
-        return []
+        try:
+            wait_and_click_submit(driver, wait)
+            select_service_checkbox(driver, wait)
+        except TimeoutException:
+            print(f"    [-] 'Iseeup LazioDiSCo' not found in {name} at {driver.current_url}.")
+            return []
 
     try:
         wait_and_click_submit(driver, wait)
