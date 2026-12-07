@@ -12,6 +12,7 @@ from selenium.common.exceptions import TimeoutException, NoSuchElementException
 
 # --- CONFIGURATION FROM GITHUB SECRETS ---
 BASE_URL = "https://prenotazioni.cafcisl.it/prenotazione/regione"
+LOGIN_URL = "https://prenotazioni.cafcisl.it/login"
 EMAIL = os.environ["CAF_EMAIL"]
 PASSWORD = os.environ["CAF_PASSWORD"]
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
@@ -58,10 +59,8 @@ def wait_and_click_submit(driver, wait):
 
 
 def login(driver, wait):
-    driver.get(BASE_URL)
-    print("[*] Navigating to login page...")
-    login_link = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "a[href='/login']")))
-    login_link.click()
+    print(f"[*] Navigating directly to {LOGIN_URL}...")
+    driver.get(LOGIN_URL)
 
     email_input = wait.until(
         EC.presence_of_element_located(
