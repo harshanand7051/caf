@@ -49,9 +49,9 @@ def create_driver():
 
 
 def wait_and_click_submit(driver, wait):
-    submit_btn = wait.until(EC.element_to_be_clickable((By.ID, "form-submit")))
+    submit_btn = wait.until(EC.presence_of_element_located((By.ID, "form-submit")))
     driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", submit_btn)
-    submit_btn.click()
+    driver.execute_script("arguments[0].click();", submit_btn)
     try:
         wait.until(EC.staleness_of(submit_btn))
     except TimeoutException:
@@ -74,7 +74,9 @@ def login(driver, wait):
     pwd_input.clear()
     pwd_input.send_keys(PASSWORD)
 
-    driver.find_element(By.CSS_SELECTOR, "button.login_btn[type='submit']").click()
+    login_btn = driver.find_element(By.CSS_SELECTOR, "button.login_btn[type='submit']")
+    driver.execute_script("arguments[0].click();", login_btn)
+
     wait.until(lambda d: "/login" not in d.current_url)
     print("[+] Logged in successfully.")
 
